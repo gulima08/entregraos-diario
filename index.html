@@ -1837,6 +1837,7 @@ function modalConfig(){
     ${item('cfgGcal','📅','Agenda do Google (alarme no celular)',gcalAtivo()?'Sincronizando com “'+esc(gcfg().nome||'agenda')+'”':'Desligada — toque para escolher a agenda')}
     ${ehCelular()||S.offline?'':item('cfgBackup','💾','Backup automático (Google Drive)',(S.config.ultimoDrive?'Último: '+fmtQuando(S.config.ultimoDrive):'Nenhum ainda')+' · 12h e 18h')}
     ${ehCelular()?'':item('backup','⬇','Baixar Excel agora','Planilha com todos os dados · último: '+ult)}
+    ${S.fb?item('fbGoogle','🔗','Ligação com o Google (Agenda e Drive)',gasOk()?'Ligada ✓':'Ainda não feita — toque para configurar'):''}
     ${S.fb?item('fbImportar','⇪','Trazer os dados do sistema antigo','Copiar um backup (.json.gz) do sistema do Claude para este app'):''}
     ${S.fb?item('fbSair','🚪','Conta Google',esc((FBX.user&&FBX.user.email)||'')+' · toque para sair deste aparelho'):''}
     ${ehCelular()||S.offline||S.fb?'':item('impOffline','⬇','Importar alterações do modo sem internet','Trazer o que foi feito no EntreGrãos SEM INTERNET')}
@@ -3111,7 +3112,7 @@ async function fazerBackup(){
 let lembreteBackupEl=null;
 function fecharLembreteBackup(){ if(lembreteBackupEl){ lembreteBackupEl.remove(); lembreteBackupEl=null; } }
 function verificarBackupDiario(){
-  if(S.fb) return;
+  if(S.fb && !gasOk()) return;
   if(ehCelular()||S.offline||!S.db||!S.carregado.config||!S.downloads||lembreteBackupEl) return;
   if(driveAtivo() && !D.parado) return;
   const agora=new Date(); if(agora.getHours()<HORA_BACKUP) return;
@@ -3210,6 +3211,7 @@ document.addEventListener('click',e=>{
   if(a==='comAuto'){ upd('vendas',id,{[el.dataset.k]:null}); toast('Comissão volta a ser calculada automaticamente ✓'); return; }
   if(a==='cfgBackup'){ modalBackupCfg(); return; }
   if(a==='fbImportar'){ fbModalImportar(); return; }
+  if(a==='fbGoogle'){ modalGoogle(); return; }
   if(a==='fbSair'){ fbSair(); return; }
   if(a==='cfgSenha'){ modalSenha(); return; }
   if(a==='impOffline'){ modalImportarOffline(); return; }
@@ -3362,8 +3364,8 @@ const GCAL_SRV='Google Calendar';
 const GCAL_DEV=(()=>{ try{ let d=localStorage.getItem('egDev'); if(!d){ d=Math.random().toString(36).slice(2,10); localStorage.setItem('egDev',d);} return d; }catch(e){ return Math.random().toString(36).slice(2,10); } })();
 const G={mcp:undefined, timer:null, rodando:false, parado:null, ultimoErro:null, vistos:new Map(), ok:0};
 function gcfg(){ return (S.cfg||{}).gcal||{}; }
-function gcalAtivo(){ const g=gcfg(); return !S.offline && !S.fb && !!(g.ativo && g.calId); }
-async function gcalMcp(){ if(G.mcp!==undefined) return G.mcp; try{ G.mcp = (window.claude&&window.claude.use) ? await window.claude.use('mcp') : null; }catch(e){ G.mcp=null; } return G.mcp; }
+function gcalAtivo(){ const g=gcfg(); return !S.offline && (!S.fb || (gasOk() && !!GOO.agendaLigada)) && !!(g.ativo && g.calId); }
+async function gcalMcp(){ if(S.fb) return gasProxy(); if(G.mcp!==undefined) return G.mcp; try{ G.mcp = (window.claude&&window.claude.use) ? await window.claude.use('mcp') : null; }catch(e){ G.mcp=null; } return G.mcp; }
 async function gcalCall(tool,input){ const m=await gcalMcp(); if(!m) throw {code:'capability_disabled'}; const r=await m.callTool(GCAL_SRV,tool,input,{cache:false}); return r.payload; }
 const p2=n=>String(n).padStart(2,'0');
 function gcalQuer(t){
@@ -3388,9 +3390,9 @@ function gcalCorpo(t){
 }
 function gcalErro(e){
   const c=(e&&e.code)||'upstream_error'; G.ultimoErro=c;
-  if(['needs_reauth','server_not_connected','not_in_manifest','blocked_by_policy','capability_disabled','not_granted','selection_required','approval_required'].includes(c)){
+  if(['needs_reauth','server_not_connected','not_in_manifest','blocked_by_policy','capability_disabled','not_granted','selection_required','approval_required','chave_invalida','agenda_nao_permitida'].includes(c)){
     if(G.parado!==c){ G.parado=c;
-      const msg={needs_reauth:'A conexão com a Agenda do Google expirou. Reconecte em claude.ai › Configurações › Conectores.',
+      const msg=S.fb?({capability_disabled:'Falta fazer a Ligação com o Google (⚙️ Configurações).',chave_invalida:'A chave da Ligação com o Google não confere.',agenda_nao_permitida:'A agenda escolhida precisa ter “EntreGrãos” no nome.'}[c]||('Sincronização com a agenda pausada ('+c+').')):{needs_reauth:'A conexão com a Agenda do Google expirou. Reconecte em claude.ai › Configurações › Conectores.',
         server_not_connected:'A Agenda do Google não está conectada a esta conta do Claude (Configurações › Conectores).',
         not_in_manifest:'Você não autorizou o EntreGrãos a usar a Agenda do Google. Ative em Configurações › Agenda do Google.',
         approval_required:'Falta autorizar o EntreGrãos a usar a Agenda do Google. Abra Configurações › Agenda do Google › Sincronizar agora.'}[c]||('Sincronização com a agenda pausada ('+c+').');
@@ -3448,22 +3450,24 @@ async function gcalListarAgendas(){
   return ((r&&r.calendars)||[]).filter(c=>c.id && !/holiday|#contacts|#weeknum/.test(c.id));
 }
 async function modalGcal(){
-  if(S.fb){ toast('A ligação com a Agenda do Google chega na próxima etapa da mudança.','info'); return; }
+  if(S.fb && !gasOk()){ modalGoogle(); return; }
   const g=gcfg();
   modal(`<h3>📅 Agenda do Google</h3><div class="mb"><p class="muted" style="margin-top:0">Buscando suas agendas…</p></div><div class="mf"><button type="button" class="btn" data-cancel>Fechar</button></div>`,()=>{});
   let cals=[]; let erro=null;
   try{ cals=await gcalListarAgendas(); }catch(e){ erro=(e&&e.code)||'erro'; }
   const pad=cals.find(c=>c.id===g.calId) || cals.find(c=>/entregr/i.test(c.summary||''));
-  const msgErro={server_not_connected:'A Agenda do Google não está conectada nesta conta do Claude. Conecte em claude.ai › Configurações › Conectores e abra de novo.',needs_reauth:'A conexão com a Agenda do Google expirou. Reconecte em claude.ai › Configurações › Conectores.',not_in_manifest:'Você recusou o acesso à agenda para o EntreGrãos. Recarregue a página e, quando o Claude perguntar, clique em Permitir.',approval_required:'O Claude precisa da sua permissão para o EntreGrãos usar a agenda. Clique de novo e escolha Permitir.',capability_disabled:'Esta tela não consegue usar os conectores. Abra o EntreGrãos pelo claude.ai.'};
+  const msgErro={chave_invalida:'A chave da Ligação com o Google não confere (⚙️ Configurações › Ligação com o Google).',upstream_error:'Não consegui falar com o Google agora.',server_not_connected:'A Agenda do Google não está conectada nesta conta do Claude. Conecte em claude.ai › Configurações › Conectores e abra de novo.',needs_reauth:'A conexão com a Agenda do Google expirou. Reconecte em claude.ai › Configurações › Conectores.',not_in_manifest:'Você recusou o acesso à agenda para o EntreGrãos. Recarregue a página e, quando o Claude perguntar, clique em Permitir.',approval_required:'O Claude precisa da sua permissão para o EntreGrãos usar a agenda. Clique de novo e escolha Permitir.',capability_disabled:'Esta tela não consegue usar os conectores. Abra o EntreGrãos pelo claude.ai.'};
   modal(`<h3>📅 Agenda do Google</h3><div class="mb">
     <p style="margin-top:0">As pendências com <b>data e alarme</b> viram eventos com lembrete na agenda escolhida — e o celular toca na hora. Concluir ou apagar a pendência tira o evento; mudar data, hora ou alarme atualiza.</p>
     ${erro?`<div class="banner">${esc(msgErro[erro]||('Não consegui ler suas agendas ('+erro+').'))}</div>`:`
-    <label class="cfg-item" style="cursor:pointer"><input type="checkbox" name="ativo" value="1" ${g.ativo||!g.calId?'checked':''}><span><b>Sincronizar pendências com a agenda</b><small>Vale para este computador e para o celular.</small></span></label>
+    ${S.fb&&!(S.cfg||{}).fbOficial?`<div class="banner">⚠ Enquanto o sistema antigo ainda estiver em uso, <b>não</b> ligue aqui a agenda “EntreGrãos Pauta” (as duas versões mexeriam nos mesmos eventos). Para testar, crie no Google Agenda uma agenda chamada <b>EntreGrãos Teste</b> e escolha ela.</div>`:''}
+    <label class="cfg-item" style="cursor:pointer"><input type="checkbox" name="ativo" value="1" ${(S.fb?(g.ativo&&GOO.agendaLigada):(g.ativo||!g.calId))?'checked':''}><span><b>Sincronizar pendências com a agenda</b><small>Vale para este computador e para o celular.</small></span></label>
     <div class="fld" style="margin-top:10px"><label>Agenda</label><select name="cal">${cals.map(c=>`<option value="${esc(c.id)}" ${pad&&pad.id===c.id?'selected':''}>${esc(c.summary||c.id)}</option>`).join('')}</select></div>
     <p class="muted" style="font-size:12.5px">Pendências antigas (com horário já passado) não são levadas para a agenda. ${G.ultimaSync?'Última sincronização: '+G.ultimaSync.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+'.':''}</p>`}
   </div><div class="mf"><button type="button" class="btn" data-cancel>Fechar</button>${erro?'':'<button class="btn pri">Salvar e sincronizar</button>'}</div>`,fd=>{
     const cal=cals.find(c=>c.id===fd.cal);
     salvarCfg({gcal:{ativo:!!fd.ativo,calId:fd.cal||'',nome:cal?cal.summary:''}});
+    if(S.fb){ GOO.agendaLigada=!!fd.ativo; gravar('config','google',r=>r.set({...GOO})); }
     if(fd.ativo){ toast('Sincronizando com “'+(cal?cal.summary:'agenda')+'”…'); setTimeout(()=>gcalSync(true),400); }
     else toast('Sincronização com a agenda desligada');
   });
@@ -3481,7 +3485,7 @@ function assinar(col){
   },err=>{ console.error(col,err); S.erro=err; clearTimeout(timerLento); S.carregado[col]=true; toast('Problema ao carregar '+col+' ('+(err&&err.code)+')','erro'); render(); });
 }
 /* ===================== Backup completo, modo sem internet e Google Drive ===================== */
-const APP_VERSAO='2026-12-16b';
+const APP_VERSAO='2026-12-16c';
 const COLS_TODAS=['tarefas','produtores','lotes','conversas','vendas','compradores'];
 const DOCS_CFG=['config/geral','config/listas','config/backup'];
 const marcaMod = d => ({...d,_mod:Date.now()});
@@ -3782,6 +3786,7 @@ function planoImportacao(arq){
   for(const m of (arq.mudancas||[])){
     if(!m||!m.path||m.path==='config/backup'){ r.ignorados++; continue; }
     const on=docOnline(m.path); const onMod=(on&&on._mod)||0;
+    if(m.op==='update'){ if(!on){ r.ignorados++; continue; } r.alterados.push(m); continue; }
     if(m.op==='set'){
       if(!on) r.novos.push(m);
       else if(onMod>m.at) r.conflitos.push(m);
@@ -3834,6 +3839,7 @@ async function aplicarImportacao(pl,driveId){
     const [c,id]=m.path.split('/');
     const ref = c==='config' ? S.db.doc(m.path) : S.db.collection(c).doc(id);
     if(m.op==='delete'){ if(S[c]&&S[c].delete) S[c].delete(id); await ref.delete(); }
+    else if(m.op==='update'){ const d={...(m.data||{})}; delete d.id; if(S[c]&&S[c].get&&S[c].get(id)) S[c].set(id,{...S[c].get(id),...d}); await ref.update(d); }
     else { const {id:_x,...d}=m.data||{}; if(m.path==='config/geral'){ delete d.trava; if((S.cfg||{}).trava) d.trava=S.cfg.trava; } if(S[c]&&S[c].set&&c!=='config') S[c].set(id,{id,...d}); await ref.set(d); }
   }, prog);
   document.getElementById('modal-root').innerHTML='';
@@ -3848,23 +3854,23 @@ async function driveArquivarAlteracoes(id){
   try{ await driveCall('trash_file',{fileId:id}); }catch(e){ console.warn('arquivar',e); }
 }
 async function verificarAlteracoesDrive(){
-  if(S.fb||ehCelular()||S.offline||!S.db||!S.carregado.tarefas||!S.carregado.vendas||!S.carregado.cfg||OFF_DRIVE.rodando||document.querySelector('#modal-root .mdl')) return;
+  if((S.fb&&!gasOk())||ehCelular()||S.offline||!S.db||!S.carregado.tarefas||!S.carregado.vendas||!S.carregado.cfg||OFF_DRIVE.rodando||document.querySelector('#modal-root .mdl')) return;
   if(D.parado && !['server_unavailable','upstream_error'].includes(D.parado)) return;
   OFF_DRIVE.rodando=true;
   try{
     const lista=await driveListarPasta();
     const ja=new Set((S.cfg||{}).offImportados||[]);
-    const f=lista.filter(x=>/^EntreGraos_alteracoes_sem_internet_/.test(x.title||'')).filter(x=>x.id && !ja.has(x.id) && !OFF_DRIVE.vistos.has(x.id)).sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||''))[0];
+    const f=lista.filter(x=>(S.fb?/^EntreGraos_pedido_claude_/:/^EntreGraos_alteracoes_sem_internet_/).test(x.title||'')).filter(x=>x.id && !ja.has(x.id) && !OFF_DRIVE.vistos.has(x.id)).sort((a,b)=>(a.createdTime||'').localeCompare(b.createdTime||''))[0];
     if(!f) return;
     OFF_DRIVE.vistos.add(f.id);
     const d=await driveCall('download_file_content',{fileId:f.id});
     const txt=new TextDecoder().decode(Uint8Array.from(atob((d&&d.content)||''),c=>c.charCodeAt(0)));
-    const arq=JSON.parse(txt); if(arq.tipo!=='alteracoes_sem_internet') return;
+    const arq=JSON.parse(txt); if(arq.tipo!=='alteracoes_sem_internet'&&arq.tipo!=='pedido_claude') return;
     const pl=planoImportacao(arq); const tot=pl.novos.length+pl.alterados.length+pl.apagados.length;
     if(!tot){ driveArquivarAlteracoes(f.id); return; }
     await aplicarImportacao(pl,f.id);
-    modal(`<h3>📴 Alterações feitas sem internet — aplicadas ✓</h3><div class="mb">
-      <p>O sistema encontrou no Google Drive o que você fez no modo sem internet (exportado em <b>${esc(fmtQuando(arq.exportadoEm))}</b>) e já aplicou tudo:</p>
+    modal(`<h3>${arq.tipo==='pedido_claude'?'🤖 Pedido feito ao Claude — aplicado ✓':'📴 Alterações feitas sem internet — aplicadas ✓'}</h3><div class="mb">
+      ${arq.tipo==='pedido_claude'?`<p>${esc(arq.descricao||'O Claude deixou um pedido na pasta do Drive')} (${esc(fmtQuando(arq.exportadoEm))}). Já está aplicado:</p>`:`<p>O sistema encontrou no Google Drive o que você fez no modo sem internet (exportado em <b>${esc(fmtQuando(arq.exportadoEm))}</b>) e já aplicou tudo:</p>`}
       <p>✚ <b>Novos:</b> ${resumoPorTipo(pl.novos)}</p><p>✎ <b>Alterados:</b> ${resumoPorTipo(pl.alterados)}</p><p>🗑 <b>Apagados:</b> ${resumoPorTipo(pl.apagados)}</p>
       ${pl.conflitos.length?`<p>⚠ <b>${pl.conflitos.length} item(ns)</b> tinham sido mudados aqui depois — ficou valendo a mudança mais recente, a daqui.</p>`:''}
       ${pl.avisosContrato.length?`<div class="banner">⚠ Número de contrato repetido: ${pl.avisosContrato.map(x=>'nº '+esc(String(x.m.data.numero))).join('; ')} — confira e corrija no Faturamento.</div>`:''}
@@ -3995,7 +4001,7 @@ const DRIVE_PASTA_PADRAO='1XGjaNlgUCrWl52-TKFJD1HvHJrNao7Ig';
 const DRIVE_SLOTS=[12,18];
 const D={rodando:false, parado:null, avisado:false};
 function dcfg(){ return (S.cfg||{}).drive||{}; }
-function driveAtivo(){ return !S.fb && dcfg().ativo!==false; }
+function driveAtivo(){ return (!S.fb || gasOk()) && dcfg().ativo!==false; }
 function drivePasta(){ return dcfg().pastaId||DRIVE_PASTA_PADRAO; }
 async function driveCall(tool,input){ const m=await gcalMcp(); if(!m) throw {code:'capability_disabled'}; const r=await m.callTool(DRIVE_SRV,tool,input,{cache:false}); return r.payload; }
 async function blobB64(blob){ const b=new Uint8Array(await blob.arrayBuffer()); let s=''; for(let i=0;i<b.length;i+=0x8000) s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000)); return btoa(s); }
@@ -4014,7 +4020,7 @@ async function driveBackupJson(rotulo){
   const txt=JSON.stringify(backupObj());
   let m=await gcalMcp(); let fileArgs=false; try{ fileArgs=!!(m&&(await m.listTools()).fileArgs); }catch(e){}
   if(fileArgs){ try{ const nome='EntreGraos_backup_'+rotulo+'.json'; await driveSubir(nome,new Blob([txt],{type:'application/json'}),'application/json'); return nome; }catch(e){ if(e&&e.code!=='grande'&&e.code!=='bad_request') throw e; } }
-  const nome='EntreGraos_backup_'+rotulo+'.json.gz'; await driveSubir(nome,await gz(txt),'application/gzip'); return nome;
+  const nome=(S.fb?'EntreGraos_app_backup_':'EntreGraos_backup_')+rotulo+'.json.gz'; await driveSubir(nome,await gz(txt),'application/gzip'); return nome;
 }
 function slotAtual(d){ let s=null; DRIVE_SLOTS.forEach(h=>{ if(d.getHours()>=h) s=h; }); return s; }
 /* último horário programado que já passou (pode ser de ontem): {t: momento, h: hora} */
@@ -4023,6 +4029,7 @@ function ultimoSlot(d){
   const h=DRIVE_SLOTS[DRIVE_SLOTS.length-1]; return {t:new Date(d.getFullYear(),d.getMonth(),d.getDate()-1,h,0).getTime(),h};
 }
 function driveErroMsg(c){
+  if(S.fb) return {capability_disabled:'Falta fazer a Ligação com o Google (⚙️ Configurações).',chave_invalida:'A chave da Ligação com o Google não confere (⚙️ Configurações › Ligação com o Google).',upstream_error:'Não consegui falar com o Google agora (internet?).'}[c]||('Backup no Drive falhou ('+c+').');
   return {needs_reauth:'A conexão com o Google Drive expirou. Reconecte em claude.ai › Configurações › Conectores.',
     server_not_connected:'O Google Drive não está conectado ao Claude (Configurações › Conectores). O backup automático está parado.',
     not_in_manifest:'O EntreGrãos não tem permissão para usar o Google Drive. Recarregue e clique em Permitir quando o Claude perguntar.',
@@ -4036,7 +4043,7 @@ async function driveBackupAgora(manual,slotH){
     const nome=await driveBackupJson(rotulo);
     let extra='';
     const comExcel=!manual && (slotH===18 || (slotH===undefined && agora.getHours()>=18));
-    if(comExcel){ try{ await driveSubir('EntreGraos_backup_'+dstr(agora)+'.xlsx',new Blob([await planilhaBackup(false)]),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); extra=' + Excel'; }catch(e){ console.warn('xlsx drive',e); toast('O Excel do backup das 18h não subiu para o Drive ('+((e&&e.code)||'erro')+'). O backup completo (.json.gz) foi salvo normalmente.','erro'); } }
+    if(comExcel){ try{ await driveSubir((S.fb?'EntreGraos_app_backup_':'EntreGraos_backup_')+dstr(agora)+'.xlsx',new Blob([await planilhaBackup(false)]),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'); extra=' + Excel'; }catch(e){ console.warn('xlsx drive',e); toast('O Excel do backup das 18h não subiu para o Drive ('+((e&&e.code)||'erro')+'). O backup completo (.json.gz) foi salvo normalmente.','erro'); } }
     const iso=new Date().toISOString();
     S.config={...S.config,ultimoDrive:iso,ultimoDriveArq:nome,driveClaim:null,ultimoBackup:iso};
     gravar('config','backup',r=>r.set({...S.config})); renderSide(); fecharLembreteBackup();
@@ -4051,7 +4058,7 @@ async function driveBackupAgora(manual,slotH){
 async function driveLimparAntigos(){
   try{
     const lim=new Date(Date.now()-45*864e5).toISOString().replace(/\.\d+Z$/,'Z');
-    for(const f of await driveListarPasta()){ if(f.id && /^EntreGraos_backup_/.test(f.title||'') && (f.createdTime||'')<lim) await driveCall('trash_file',{fileId:f.id}); }
+    for(const f of await driveListarPasta()){ if(f.id && /^EntreGraos_(app_)?backup_/.test(f.title||'') && (f.createdTime||'')<lim) await driveCall('trash_file',{fileId:f.id}); }
   }catch(e){ console.warn('limpeza drive',e); }
 }
 function verificarBackupDrive(){
@@ -4095,7 +4102,7 @@ function avisoRede(){
 }
 window.addEventListener('offline',avisoRede); window.addEventListener('online',avisoRede);
 function modalBackupCfg(){
-  if(S.fb){ toast('O backup automático no Drive chega na próxima etapa da mudança.','info'); return; }
+  if(S.fb && !gasOk()){ modalGoogle(); return; }
   const c=S.config||{}; const ult=c.ultimoDrive?fmtQuando(c.ultimoDrive):'nenhum ainda';
   modal(`<h3>💾 Backup automático</h3><div class="mb">
     <p>Às <b>12h e às 18h</b> o EntreGrãos grava sozinho uma cópia completa na pasta <b>EntreGraos_Backups</b> do seu Google Drive. Às 18h vai também o Excel. Se o sistema estava fechado no horário, o backup é feito assim que você abrir. Os dados em si já ficam salvos na hora, nos servidores — o backup é uma cópia de segurança. Backups com mais de 45 dias vão para a lixeira do Drive.</p>
@@ -4105,12 +4112,12 @@ function modalBackupCfg(){
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
       <button type="button" class="btn" id="bk-agora">☁ Fazer backup agora no Drive</button>
       <button type="button" class="btn" data-act="backup">⬇ Baixar Excel agora</button>
-      <button type="button" class="btn" id="bk-prog">🌾 Regravar o programa na pasta</button>
+      ${S.fb?'':'<button type="button" class="btn" id="bk-prog">🌾 Regravar o programa na pasta</button>'}
     </div>
   </div><div class="mf"><button type="button" class="btn" data-cancel>Fechar</button><button class="btn pri">Salvar</button></div>`,fd=>{
     salvarCfg({drive:{...dcfg(),ativo:!!fd.ativo}}); toast(fd.ativo?'Backup automático ligado ✓':'Backup automático desligado');
   });
-  document.getElementById('bk-prog').addEventListener('click',()=>{ document.getElementById('modal-root').innerHTML=''; toast('Gravando o programa no Google Drive…'); driveAtualizarPrograma(true); });
+  if(document.getElementById('bk-prog')) document.getElementById('bk-prog').addEventListener('click',()=>{ document.getElementById('modal-root').innerHTML=''; toast('Gravando o programa no Google Drive…'); driveAtualizarPrograma(true); });
   document.getElementById('bk-agora').addEventListener('click',()=>{ document.getElementById('modal-root').innerHTML=''; toast('Gravando backup no Google Drive…'); driveBackupAgora(true); });
 }
 
@@ -4235,6 +4242,7 @@ function fbPosCarga(col){
   if(col==='tarefas' && S.tarefaAberta && !S.tarefas.has(S.tarefaAberta)) fecharDrawer();
   agendarRender();
   if(col==='tarefas') setTimeout(verificarAlarmes,500);
+  if(col==='tarefas'||col==='produtores') gcalAgendar();
   if(col==='vendas') setTimeout(()=>{ try{ migrarStatusImportados(); migrarComissoesAuto(); migrarNomeContrato(); }catch(e){} },1500);
 }
 /* Abre pela cópia do aparelho e depois busca no Firebase só o que mudou desde então. */
@@ -4312,10 +4320,11 @@ function fbComecar(){
   S.db=fbDb(FBX.fs);
   ['tarefas','produtores','lotes','conversas'].concat(ehCelular()?[]:['vendas','compradores']).forEach(fbAssinar);
   if(ehCelular()){ S.carregado.vendas=true; S.carregado.compradores=true; }
-  S.db.doc('config/geral').onSnapshot(sn=>{ S.cfg=sn.exists?{...sn.data()}:{}; S.carregado.cfg=true; agendarRender(); verificarTrava(); setTimeout(migrarStatusImportados,1500); },
+  S.db.doc('config/geral').onSnapshot(sn=>{ S.cfg=sn.exists?{...sn.data()}:{}; S.carregado.cfg=true; agendarRender(); verificarTrava(); gcalAgendar(3000); setTimeout(migrarStatusImportados,1500); },
     err=>{ console.error('cfg',err); if(err&&err.code==='permission-denied') fbTelaLogin('Esta conta não tem permissão para os dados.'); });
   S.db.doc('config/listas').onSnapshot(sn=>{ S.listas=sn.exists?{...sn.data()}:{}; agendarRender(); });
-  S.db.doc('config/backup').onSnapshot(sn=>{ S.config=sn.exists?{...sn.data()}:{}; S.carregado.config=true; renderSide(); });
+  S.db.doc('config/backup').onSnapshot(sn=>{ S.config=sn.exists?{...sn.data()}:{}; S.carregado.config=true; renderSide(); setTimeout(verificarBackupDiario,1500); });
+  S.db.doc('config/google').onSnapshot(sn=>{ GOO=sn.exists?{...sn.data()}:{}; gcalAgendar(3000); });
   fbSyncPill(); render();
 }
 function fbSair(){
@@ -4363,6 +4372,47 @@ async function fbImportar(bk){
       <p>${COLS_TODAS.map(c=>`${c}: <b>${(bk.colecoes[c]||[]).length}</b>`).join(' · ')}</p></div>
       <div class="mf"><button type="button" class="btn pri" data-cancel>OK</button></div>`,()=>{});
   }catch(e){ console.error(e); document.getElementById('modal-root').innerHTML=''; toast('A cópia parou ('+(e.code||'erro')+'). Pode tentar de novo: o que já foi copiado é só regravado.','erro'); }
+}
+/* ---------- Ligação com o Google (Agenda e Drive) pelo Apps Script do próprio Gustavo ---------- */
+let GOO={};   // documento config/google: {url, chave, agendaLigada}
+const gasOk = () => !!(S.fb && GOO.url && GOO.chave);
+function gasProxy(){
+  if(!gasOk()) return null;
+  return {
+    listTools:async()=>({fileArgs:false}),
+    callTool:async(srv,tool,input)=>{
+      let r; try{ r=await fetch(GOO.url,{method:'POST',body:JSON.stringify({chave:GOO.chave,srv,tool,input}),redirect:'follow'}); }
+      catch(e){ throw {code:'upstream_error'}; }
+      if(!r.ok) throw {code:'upstream_error'};
+      let j; try{ j=await r.json(); }catch(e){ throw {code:'upstream_error'}; }
+      if(!j.ok) throw {code:j.code||'tool_error',message:j.msg};
+      return {payload:j.payload};
+    }
+  };
+}
+function modalGoogle(){
+  modal(`<h3>🔗 Ligação com o Google (Agenda e Drive)</h3><div class="mb">
+    <p style="margin-top:0">É o programinha que você instalou no <b>Google Apps Script</b>. Ele faz o backup na pasta <b>EntreGraos_Backups</b>, sincroniza a agenda “EntreGrãos…” e entrega os pedidos que você faz ao Claude.</p>
+    <div class="fld"><label>Endereço do app da Web (termina em /exec)</label><input name="url" value="${esc(GOO.url||'')}" placeholder="https://script.google.com/macros/s/…/exec"></div>
+    <div class="fld"><label>Chave</label><input name="chave" value="${esc(GOO.chave||'')}" placeholder="a chave que apareceu ao rodar “configurar”"></div>
+    <div id="goo-res" class="muted" style="font-size:12.5px;margin-top:6px">${gasOk()?'Ligação salva. Clique em “Testar e salvar” para conferir.':''}</div>
+  </div><div class="mf"><button type="button" class="btn" data-cancel>Fechar</button><button class="btn pri">Testar e salvar</button></div>`,fd=>{
+    (async()=>{
+      const out=document.getElementById('goo-res'); const url=(fd.url||'').trim(), chave=(fd.chave||'').trim();
+      if(!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url)){ out.innerHTML='<span style="color:#b33">O endereço precisa começar com https://script.google.com/macros/s/ e terminar em /exec.</span>'; return; }
+      out.textContent='Testando…';
+      const antes={...GOO}; GOO={...GOO,url,chave};
+      try{
+        const m=gasProxy(); const r=await m.callTool('Google Drive','search_files',{}); const n=((r.payload&&r.payload.files)||[]).length;
+        const c=await m.callTool('Google Calendar','list_calendars',{}); const ag=((c.payload&&c.payload.calendars)||[]).filter(x=>/entregr/i.test(x.summary||'')).map(x=>x.summary);
+        gravar('config','google',rf=>rf.set({...GOO})); D.parado=null; G.parado=null;
+        out.innerHTML=`<span style="color:#1f6b3d">✓ Funcionando. Pasta com ${n} arquivo(s). Agendas “EntreGrãos”: ${esc(ag.join(', ')||'nenhuma')}.</span>`;
+        renderSide();
+      }catch(e){ GOO=antes; const c=(e&&e.code)||'erro';
+        out.innerHTML='<span style="color:#b33">'+esc(c==='chave_invalida'?'A chave não confere. Copie de novo a CHAVE do registro do Apps Script.':c==='upstream_error'?'Não consegui falar com o Apps Script. Confira o endereço e se a implantação está como “Qualquer pessoa”.':'Erro: '+c+(e.message?' — '+e.message:''))+'</span>'; }
+    })();
+    return false;
+  });
 }
 
 let tentativas=0;

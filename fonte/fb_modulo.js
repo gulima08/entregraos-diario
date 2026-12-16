@@ -21,6 +21,7 @@ function fbPosCarga(col){
   if(col==='tarefas' && S.tarefaAberta && !S.tarefas.has(S.tarefaAberta)) fecharDrawer();
   agendarRender();
   if(col==='tarefas') setTimeout(verificarAlarmes,500);
+  if(col==='tarefas'||col==='produtores') gcalAgendar();
   if(col==='vendas') setTimeout(()=>{ try{ migrarStatusImportados(); migrarComissoesAuto(); migrarNomeContrato(); }catch(e){} },1500);
 }
 /* Abre pela cópia do aparelho e depois busca no Firebase só o que mudou desde então. */
@@ -98,10 +99,11 @@ function fbComecar(){
   S.db=fbDb(FBX.fs);
   ['tarefas','produtores','lotes','conversas'].concat(ehCelular()?[]:['vendas','compradores']).forEach(fbAssinar);
   if(ehCelular()){ S.carregado.vendas=true; S.carregado.compradores=true; }
-  S.db.doc('config/geral').onSnapshot(sn=>{ S.cfg=sn.exists?{...sn.data()}:{}; S.carregado.cfg=true; agendarRender(); verificarTrava(); setTimeout(migrarStatusImportados,1500); },
+  S.db.doc('config/geral').onSnapshot(sn=>{ S.cfg=sn.exists?{...sn.data()}:{}; S.carregado.cfg=true; agendarRender(); verificarTrava(); gcalAgendar(3000); setTimeout(migrarStatusImportados,1500); },
     err=>{ console.error('cfg',err); if(err&&err.code==='permission-denied') fbTelaLogin('Esta conta não tem permissão para os dados.'); });
   S.db.doc('config/listas').onSnapshot(sn=>{ S.listas=sn.exists?{...sn.data()}:{}; agendarRender(); });
-  S.db.doc('config/backup').onSnapshot(sn=>{ S.config=sn.exists?{...sn.data()}:{}; S.carregado.config=true; renderSide(); });
+  S.db.doc('config/backup').onSnapshot(sn=>{ S.config=sn.exists?{...sn.data()}:{}; S.carregado.config=true; renderSide(); setTimeout(verificarBackupDiario,1500); });
+  S.db.doc('config/google').onSnapshot(sn=>{ GOO=sn.exists?{...sn.data()}:{}; gcalAgendar(3000); });
   fbSyncPill(); render();
 }
 function fbSair(){
@@ -149,4 +151,45 @@ async function fbImportar(bk){
       <p>${COLS_TODAS.map(c=>`${c}: <b>${(bk.colecoes[c]||[]).length}</b>`).join(' · ')}</p></div>
       <div class="mf"><button type="button" class="btn pri" data-cancel>OK</button></div>`,()=>{});
   }catch(e){ console.error(e); document.getElementById('modal-root').innerHTML=''; toast('A cópia parou ('+(e.code||'erro')+'). Pode tentar de novo: o que já foi copiado é só regravado.','erro'); }
+}
+/* ---------- Ligação com o Google (Agenda e Drive) pelo Apps Script do próprio Gustavo ---------- */
+let GOO={};   // documento config/google: {url, chave, agendaLigada}
+const gasOk = () => !!(S.fb && GOO.url && GOO.chave);
+function gasProxy(){
+  if(!gasOk()) return null;
+  return {
+    listTools:async()=>({fileArgs:false}),
+    callTool:async(srv,tool,input)=>{
+      let r; try{ r=await fetch(GOO.url,{method:'POST',body:JSON.stringify({chave:GOO.chave,srv,tool,input}),redirect:'follow'}); }
+      catch(e){ throw {code:'upstream_error'}; }
+      if(!r.ok) throw {code:'upstream_error'};
+      let j; try{ j=await r.json(); }catch(e){ throw {code:'upstream_error'}; }
+      if(!j.ok) throw {code:j.code||'tool_error',message:j.msg};
+      return {payload:j.payload};
+    }
+  };
+}
+function modalGoogle(){
+  modal(`<h3>🔗 Ligação com o Google (Agenda e Drive)</h3><div class="mb">
+    <p style="margin-top:0">É o programinha que você instalou no <b>Google Apps Script</b>. Ele faz o backup na pasta <b>EntreGraos_Backups</b>, sincroniza a agenda “EntreGrãos…” e entrega os pedidos que você faz ao Claude.</p>
+    <div class="fld"><label>Endereço do app da Web (termina em /exec)</label><input name="url" value="${esc(GOO.url||'')}" placeholder="https://script.google.com/macros/s/…/exec"></div>
+    <div class="fld"><label>Chave</label><input name="chave" value="${esc(GOO.chave||'')}" placeholder="a chave que apareceu ao rodar “configurar”"></div>
+    <div id="goo-res" class="muted" style="font-size:12.5px;margin-top:6px">${gasOk()?'Ligação salva. Clique em “Testar e salvar” para conferir.':''}</div>
+  </div><div class="mf"><button type="button" class="btn" data-cancel>Fechar</button><button class="btn pri">Testar e salvar</button></div>`,fd=>{
+    (async()=>{
+      const out=document.getElementById('goo-res'); const url=(fd.url||'').trim(), chave=(fd.chave||'').trim();
+      if(!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url)){ out.innerHTML='<span style="color:#b33">O endereço precisa começar com https://script.google.com/macros/s/ e terminar em /exec.</span>'; return; }
+      out.textContent='Testando…';
+      const antes={...GOO}; GOO={...GOO,url,chave};
+      try{
+        const m=gasProxy(); const r=await m.callTool('Google Drive','search_files',{}); const n=((r.payload&&r.payload.files)||[]).length;
+        const c=await m.callTool('Google Calendar','list_calendars',{}); const ag=((c.payload&&c.payload.calendars)||[]).filter(x=>/entregr/i.test(x.summary||'')).map(x=>x.summary);
+        gravar('config','google',rf=>rf.set({...GOO})); D.parado=null; G.parado=null;
+        out.innerHTML=`<span style="color:#1f6b3d">✓ Funcionando. Pasta com ${n} arquivo(s). Agendas “EntreGrãos”: ${esc(ag.join(', ')||'nenhuma')}.</span>`;
+        renderSide();
+      }catch(e){ GOO=antes; const c=(e&&e.code)||'erro';
+        out.innerHTML='<span style="color:#b33">'+esc(c==='chave_invalida'?'A chave não confere. Copie de novo a CHAVE do registro do Apps Script.':c==='upstream_error'?'Não consegui falar com o Apps Script. Confira o endereço e se a implantação está como “Qualquer pessoa”.':'Erro: '+c+(e.message?' — '+e.message:''))+'</span>'; }
+    })();
+    return false;
+  });
 }

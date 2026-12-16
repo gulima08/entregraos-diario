@@ -1,5 +1,5 @@
 /* EntreGrãos Diário — funciona sem internet e se atualiza sozinho */
-const CACHE='eg-2026-12-16b-fa6c14b921';
+const CACHE='eg-2026-12-16c-a68d5baf81';
 const ARQUIVOS=["./", "index.html", "manifest.webmanifest", "libs/docxtemplater.js", "libs/exceljs.min.js", "libs/pizzip.min.js", "libs/xlsx.full.min.js", "fb/firebase-app-compat.js", "fb/firebase-auth-compat.js", "fb/firebase-firestore-compat.js", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"];
 self.addEventListener('install',e=>{ e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ARQUIVOS)).then(()=>self.skipWaiting())); });
 self.addEventListener('activate',e=>{ e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE&&k.startsWith('eg-')).map(k=>caches.delete(k)))).then(()=>self.clients.claim())); });
