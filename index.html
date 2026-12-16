@@ -3481,7 +3481,7 @@ function assinar(col){
   },err=>{ console.error(col,err); S.erro=err; clearTimeout(timerLento); S.carregado[col]=true; toast('Problema ao carregar '+col+' ('+(err&&err.code)+')','erro'); render(); });
 }
 /* ===================== Backup completo, modo sem internet e Google Drive ===================== */
-const APP_VERSAO='2026-12-16a';
+const APP_VERSAO='2026-12-16b';
 const COLS_TODAS=['tarefas','produtores','lotes','conversas','vendas','compradores'];
 const DOCS_CFG=['config/geral','config/listas','config/backup'];
 const marcaMod = d => ({...d,_mod:Date.now()});
@@ -4268,21 +4268,31 @@ function fbSyncPill(){
   el.className=cls; el.textContent=txt; el.title=tit;
 }
 window.addEventListener('online',()=>fbSyncPill()); window.addEventListener('offline',()=>fbSyncPill());
-/* Tela de entrada com a conta Google (usa a mesma tela da senha de abertura) */
+/* Tela de entrada com a conta Google — botão oficial do Google (não depende do endereço firebaseapp.com) */
+function fbCarregarGis(){ return new Promise((ok,er)=>{ if(window.google&&google.accounts&&google.accounts.id) return ok();
+  const sc=document.createElement('script'); sc.src='https://accounts.google.com/gsi/client'; sc.async=true; sc.onload=()=>ok(); sc.onerror=()=>er(new Error('gis')); document.head.appendChild(sc); }); }
+async function fbEntrarComToken(idToken){
+  try{ await firebase.auth().signInWithCredential(firebase.auth.GoogleAuthProvider.credential(idToken)); }
+  catch(e){ fbTelaLogin('Não consegui entrar ('+((e&&e.code)||'erro')+').'); }
+}
 function fbTelaLogin(msg){
   const el=travaEl(); el.classList.remove('off');
   el.innerHTML=`<div class="tbox"><div class="tlogo">🌾</div><h2>EntreGrãos DIÁRIO</h2>
     <p class="muted" style="font-size:13.5px;margin-top:-4px">Entre com a sua conta Google para abrir os seus dados.</p>
     <div class="terr">${esc(msg||'')}</div>
-    <button type="button" class="btn pri" id="fb-entrar">Entrar com o Google</button>
-    <p class="muted" style="font-size:11.5px;margin:12px 0 0">Só a conta ${esc(window.FB_EMAIL||'')} tem acesso.</p></div>`;
-  el.querySelector('#fb-entrar').onclick=async()=>{
+    <div id="fb-gbtn" style="display:flex;justify-content:center;min-height:44px;margin:6px 0"><span class="muted" style="font-size:13px">Carregando o botão do Google…</span></div>
+    <p class="muted" style="font-size:11.5px;margin:12px 0 0">Só a conta ${esc(window.FB_EMAIL||'')} tem acesso.</p>
+    <p style="margin:8px 0 0"><a href="#" id="fb-alt" style="font-size:11.5px">o botão não apareceu? tentar outro jeito</a></p></div>`;
+  el.querySelector('#fb-alt').onclick=async ev=>{ ev.preventDefault();
     const p=new firebase.auth.GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account',login_hint:window.FB_EMAIL||''});
-    try{ await firebase.auth().signInWithPopup(p); }
-    catch(e){ const c=e&&e.code||'';
-      if(c==='auth/popup-blocked'||c==='auth/operation-not-supported-in-this-environment'){ try{ await firebase.auth().signInWithRedirect(p); }catch(e2){ fbTelaLogin('Não consegui abrir o login ('+(e2.code||'erro')+').'); } }
-      else if(c!=='auth/popup-closed-by-user'&&c!=='auth/cancelled-popup-request') fbTelaLogin(navigator.onLine===false?'Sem internet. Na primeira vez é preciso estar conectado para entrar.':'Não consegui entrar ('+c+').'); }
-  };
+    try{ await firebase.auth().signInWithPopup(p); }catch(e){ const c=e&&e.code||''; if(c!=='auth/popup-closed-by-user'&&c!=='auth/cancelled-popup-request') fbTelaLogin('Não consegui entrar ('+c+').'); } };
+  if(navigator.onLine===false){ el.querySelector('#fb-gbtn').innerHTML='<span class="terr">Sem internet. Na primeira vez é preciso estar conectado para entrar.</span>'; return; }
+  fbCarregarGis().then(()=>{
+    google.accounts.id.initialize({ client_id:window.GOOGLE_CLIENT_ID, callback:r=>{ if(r&&r.credential) fbEntrarComToken(r.credential); },
+      login_hint:window.FB_EMAIL||undefined, auto_select:false, use_fedcm_for_button:true });
+    const box=el.querySelector('#fb-gbtn'); if(!box) return; box.innerHTML='';
+    google.accounts.id.renderButton(box,{theme:'filled_blue',size:'large',text:'signin_with',shape:'pill',locale:'pt-BR',width:280});
+  }).catch(()=>{ const box=el.querySelector('#fb-gbtn'); if(box) box.innerHTML='<span class="terr">Não consegui carregar o botão do Google. Verifique a internet e recarregue.</span>'; });
 }
 async function iniciarFirebase(){
   S.fb=true; S.downloads=null; FBX.iniciou=true; document.body.classList.add('fb');
