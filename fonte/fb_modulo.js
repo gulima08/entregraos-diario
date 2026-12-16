@@ -1,0 +1,142 @@
+/* ===================== Firebase (app instalável) =====================
+   Só entra em ação quando a página traz o Firebase (versão do GitHub). No claude.ai nada disto roda. */
+const FBX={ fs:null, user:null, pend:{}, sincronizado:false, iniciou:false };
+const fbModo = () => !!(window.firebase && window.FB_CONFIG && location.protocol!=='file:');
+const fbTS = () => firebase.firestore.FieldValue.serverTimestamp();
+function fbMs(v){ return v && typeof v.toMillis==='function' ? v.toMillis() : 0; }
+/* Banco com a mesma "cara" do banco do claude.ai. Apagar vira "lápide" (_del) para os outros aparelhos saberem. */
+function fbDb(fs){
+  const limpa = raw => { if(!raw) return raw; const {_ts,...d}=raw; return d; };
+  const ref = r => ({ id:r.id,
+    set:d=>r.set({...marcaMod(d),_ts:fbTS()}),
+    update:p=>r.update({...marcaMod(p),_ts:fbTS()}),
+    delete:()=>r.set({_del:true,_mod:Date.now(),_ts:fbTS()}),
+    onSnapshot:(cb,er)=>r.onSnapshot(sn=>{ const raw=sn.exists?sn.data({serverTimestamps:'estimate'}):null; const vivo=!!raw&&!raw._del;
+      cb({exists:vivo, id:sn.id, data:()=>vivo?limpa(raw):undefined}); }, er||(()=>{}))
+  });
+  return { collection:c=>{ const C=fs.collection(c); return { doc:id=>ref(id?C.doc(id):C.doc()), onSnapshot:(cb,er)=>fbAssinar(c) }; },
+           doc:p=>ref(fs.doc(p)) };
+}
+function fbPosCarga(col){
+  if(col==='tarefas' && S.tarefaAberta && !S.tarefas.has(S.tarefaAberta)) fecharDrawer();
+  agendarRender();
+  if(col==='tarefas') setTimeout(verificarAlarmes,500);
+  if(col==='vendas') setTimeout(()=>{ try{ migrarStatusImportados(); migrarComissoesAuto(); migrarNomeContrato(); }catch(e){} },1500);
+}
+/* Abre pela cópia do aparelho e depois busca no Firebase só o que mudou desde então. */
+async function fbAssinar(col){
+  const C=FBX.fs.collection(col); const m=new Map(); let maxTs=0;
+  const aplicar = d => { const raw=d.data({serverTimestamps:'estimate'})||{}; const ts=fbMs(raw._ts); if(ts>maxTs) maxTs=ts;
+    if(raw._del){ m.delete(d.id); return; } const {_ts,...r}=raw; m.set(d.id,{id:d.id,...r}); };
+  try{ const sn=await C.get({source:'cache'}); sn.docs.forEach(aplicar); }catch(e){}
+  if(m.size){ S[col]=new Map(m); S.carregado[col]=true; clearTimeout(timerLento); S.lento=false; fbPosCarga(col); }
+  const q = maxTs ? C.where('_ts','>',firebase.firestore.Timestamp.fromMillis(maxTs-15*60000)) : C;
+  q.onSnapshot({includeMetadataChanges:true}, snap=>{
+    snap.docChanges().forEach(ch=>{ if(ch.type!=='removed') aplicar(ch.doc); });
+    FBX.pend[col]=snap.metadata.hasPendingWrites;
+    if(!snap.metadata.fromCache){ FBX.sincronizado=true; clearTimeout(timerLento); S.lento=false; }
+    S[col]=new Map(m); S.carregado[col]=true; fbSyncPill(); fbPosCarga(col);
+  }, err=>{ console.error(col,err); S.carregado[col]=true;
+    if(err&&err.code==='permission-denied') toast('Sem permissão para ler os dados. Entre com a conta gustavoazevedo76@gmail.com.','erro');
+    else toast('Problema ao carregar '+col+' ('+(err&&err.code)+')','erro');
+    render(); });
+}
+/* Sinal de sincronização: ✓ salvo na nuvem / ⏳ aguardando internet */
+function fbSyncPill(){
+  if(!S.fb) return; let el=document.getElementById('syncpill');
+  if(!el){ el=document.createElement('div'); el.id='syncpill'; el.addEventListener('click',()=>toast(el.title,'info')); document.body.appendChild(el); }
+  const pend=Object.values(FBX.pend).some(Boolean), on=navigator.onLine!==false;
+  let cls,txt,tit;
+  if(pend && !on){ cls='esp'; txt='⏳ Sem internet · alterações guardadas'; tit='Sem internet. O que você fez está guardado neste aparelho e vai para a nuvem sozinho quando a internet voltar.'; }
+  else if(pend){ cls='sinc'; txt='↻ Enviando…'; tit='Enviando as alterações para a nuvem.'; }
+  else if(!on){ cls='off'; txt='📴 Sem internet'; tit='Sem internet. Você pode usar normalmente; o que fizer vai para a nuvem quando a internet voltar.'; }
+  else { cls='ok'; txt='✓ Salvo na nuvem'; tit='Tudo salvo na nuvem (Firebase).'; }
+  el.className=cls; el.textContent=txt; el.title=tit;
+}
+window.addEventListener('online',()=>fbSyncPill()); window.addEventListener('offline',()=>fbSyncPill());
+/* Tela de entrada com a conta Google (usa a mesma tela da senha de abertura) */
+function fbTelaLogin(msg){
+  const el=travaEl(); el.classList.remove('off');
+  el.innerHTML=`<div class="tbox"><div class="tlogo">🌾</div><h2>EntreGrãos DIÁRIO</h2>
+    <p class="muted" style="font-size:13.5px;margin-top:-4px">Entre com a sua conta Google para abrir os seus dados.</p>
+    <div class="terr">${esc(msg||'')}</div>
+    <button type="button" class="btn pri" id="fb-entrar">Entrar com o Google</button>
+    <p class="muted" style="font-size:11.5px;margin:12px 0 0">Só a conta ${esc(window.FB_EMAIL||'')} tem acesso.</p></div>`;
+  el.querySelector('#fb-entrar').onclick=async()=>{
+    const p=new firebase.auth.GoogleAuthProvider(); p.setCustomParameters({prompt:'select_account',login_hint:window.FB_EMAIL||''});
+    try{ await firebase.auth().signInWithPopup(p); }
+    catch(e){ const c=e&&e.code||'';
+      if(c==='auth/popup-blocked'||c==='auth/operation-not-supported-in-this-environment'){ try{ await firebase.auth().signInWithRedirect(p); }catch(e2){ fbTelaLogin('Não consegui abrir o login ('+(e2.code||'erro')+').'); } }
+      else if(c!=='auth/popup-closed-by-user'&&c!=='auth/cancelled-popup-request') fbTelaLogin(navigator.onLine===false?'Sem internet. Na primeira vez é preciso estar conectado para entrar.':'Não consegui entrar ('+c+').'); }
+  };
+}
+async function iniciarFirebase(){
+  S.fb=true; S.downloads=null; FBX.iniciou=true; document.body.classList.add('fb');
+  firebase.initializeApp(window.FB_CONFIG);
+  const fs=firebase.firestore();
+  try{ fs.settings({ignoreUndefinedProperties:true}); }catch(e){}
+  try{ await fs.enablePersistence({synchronizeTabs:true}); }catch(e){ console.warn('persistencia',e&&e.code); }
+  FBX.fs=fs;
+  firebase.auth().onAuthStateChanged(u=>{
+    if(!u){ FBX.user=null; fbTelaLogin(); return; }
+    if(window.FB_EMAIL && (u.email||'').toLowerCase()!==window.FB_EMAIL.toLowerCase()){ firebase.auth().signOut(); fbTelaLogin('A conta '+u.email+' não tem acesso ao EntreGrãos.'); return; }
+    if(FBX.user) return; FBX.user=u; fbComecar();
+  });
+}
+function fbComecar(){
+  travaCarregando();
+  S.db=fbDb(FBX.fs);
+  ['tarefas','produtores','lotes','conversas'].concat(ehCelular()?[]:['vendas','compradores']).forEach(fbAssinar);
+  if(ehCelular()){ S.carregado.vendas=true; S.carregado.compradores=true; }
+  S.db.doc('config/geral').onSnapshot(sn=>{ S.cfg=sn.exists?{...sn.data()}:{}; S.carregado.cfg=true; agendarRender(); verificarTrava(); setTimeout(migrarStatusImportados,1500); },
+    err=>{ console.error('cfg',err); if(err&&err.code==='permission-denied') fbTelaLogin('Esta conta não tem permissão para os dados.'); });
+  S.db.doc('config/listas').onSnapshot(sn=>{ S.listas=sn.exists?{...sn.data()}:{}; agendarRender(); });
+  S.db.doc('config/backup').onSnapshot(sn=>{ S.config=sn.exists?{...sn.data()}:{}; S.carregado.config=true; renderSide(); });
+  fbSyncPill(); render();
+}
+function fbSair(){
+  confirmar('Sair da conta Google neste aparelho?','Sair',async()=>{
+    try{ await firebase.auth().signOut(); }catch(e){}
+    try{ await FBX.fs.terminate(); await FBX.fs.clearPersistence(); }catch(e){}
+    location.reload();
+  });
+}
+/* Migração: copia um backup do sistema antigo (.json.gz) para o Firebase */
+function fbModalImportar(){
+  modal(`<h3>⇪ Trazer os dados do sistema antigo</h3><div class="mb">
+    <p>Escolha o backup mais recente do sistema antigo (arquivo <code>EntreGraos_backup_….json.gz</code> da pasta <b>EntreGraos_Backups</b> do Drive).</p>
+    <p class="muted" style="font-size:12.5px">Tudo o que está neste app é <b>substituído</b> pelo conteúdo do backup (o que não estiver no backup é apagado aqui). Precisa de internet.</p>
+    <input type="file" id="fb-arq" accept=".gz,.json">
+    <div id="fb-res" style="margin-top:10px"></div>
+  </div><div class="mf"><button type="button" class="btn" data-cancel>Cancelar</button></div>`,()=>{});
+  document.getElementById('fb-arq').addEventListener('change',async e=>{
+    const f=e.target.files[0]; if(!f) return; const out=document.getElementById('fb-res');
+    let bk; try{ bk=await lerArquivoBackup(f); }catch(er){ out.innerHTML=`<div class="banner">⚠ ${esc(er.message||'Arquivo não reconhecido')}</div>`; return; }
+    const n=COLS_TODAS.map(c=>`${c}: <b>${(bk.colecoes[c]||[]).length}</b>`).join(' · ');
+    out.innerHTML=`<p>Backup de <b>${esc(fmtQuando(bk.geradoEm))}</b><br><span style="font-size:12.5px">${n}</span></p>
+      <button type="button" class="btn pri" id="fb-ok">Copiar para o app</button>`;
+    document.getElementById('fb-ok').onclick=()=>fbImportar(bk);
+  });
+}
+async function fbImportar(bk){
+  if(navigator.onLine===false){ toast('Precisa de internet para copiar os dados.','erro'); return; }
+  document.getElementById('modal-root').innerHTML='';
+  const ops=[];
+  for(const c of COLS_TODAS){
+    const noBk=new Set();
+    for(const o of (bk.colecoes[c]||[])){ if(!o||!o.id) continue; const {id,...d}=o; noBk.add(id); ops.push([FBX.fs.collection(c).doc(id),{...d,_mod:d._mod||Date.now()}]); }
+    for(const id of (S[c]||new Map()).keys()) if(!noBk.has(id)) ops.push([FBX.fs.collection(c).doc(id),{_del:true,_mod:Date.now()}]);
+  }
+  for(const [p,d] of Object.entries(bk.docs||{})) if(d) ops.push([FBX.fs.doc(p),{...d}]);
+  const prog=progresso('Copiando '+ops.length+' registros para a nuvem…');
+  try{
+    for(let i=0;i<ops.length;i+=400){
+      const b=FBX.fs.batch(); ops.slice(i,i+400).forEach(([r,d])=>b.set(r,{...d,_ts:fbTS()}));
+      await b.commit(); prog(Math.min(ops.length,i+400),ops.length);
+    }
+    await FBX.fs.doc('config/geral').set({fbMigradoEm:new Date().toISOString(),fbMigradoDe:bk.geradoEm||null,_ts:fbTS()},{merge:true});
+    modal(`<h3>✅ Dados copiados</h3><div class="mb"><p>${ops.length} registros foram copiados do backup de <b>${esc(fmtQuando(bk.geradoEm))}</b>.</p>
+      <p>${COLS_TODAS.map(c=>`${c}: <b>${(bk.colecoes[c]||[]).length}</b>`).join(' · ')}</p></div>
+      <div class="mf"><button type="button" class="btn pri" data-cancel>OK</button></div>`,()=>{});
+  }catch(e){ console.error(e); document.getElementById('modal-root').innerHTML=''; toast('A cópia parou ('+(e.code||'erro')+'). Pode tentar de novo: o que já foi copiado é só regravado.','erro'); }
+}
