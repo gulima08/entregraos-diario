@@ -937,6 +937,7 @@ function descartarRascunho(){
   const t=S.tarefas.get(id); if(!t) return;
   if(!String(t.titulo||'').trim()){ apagar('tarefas',id); toast('Nova pendência descartada (estava sem texto).'); } else if(t.rascunho){ upd('tarefas',id,{rascunho:null}); toast('✓ Pendência criada: '+t.titulo); }
 }
+document.addEventListener('click',e=>{ const t=e.target; if(t&&t.tagName==='INPUT'&&['date','time','month','datetime-local'].includes(t.type)&&!t.readOnly&&!t.disabled&&typeof t.showPicker==='function'){ try{ t.showPicker(); }catch(_){} } });
 document.addEventListener('keydown',e=>{ if(e.altKey && (e.key==='n'||e.key==='N') && !document.querySelector('#modal-root .mdl')){ e.preventDefault(); novaPendenciaCompleta(); } });
 function qaBox(ph,noProdutor){
   const O=S.qaOpts, h=hoje(), am=addDias(h,1);
@@ -2138,7 +2139,7 @@ function camposFormalizacao(v,versao){
   const c=cfg(), vd=dadosVendedor(v), cd=dadosComprador(v), conta=contaDe(v);
   const q=Number(v.qtdContratada)||0, p=Number(v.preco)||0;
   const nfq=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
-  const produto = v.produto || c.produtoModelo.replace('{safra}',v.safra||c.safraAtual).replace('{variedade}',v.variedade||'');
+  const produto = v.produto || c.produtoModelo.replace('{safra}',v.safra||c.safraAtual).replace('{variedade}',variedadeProduto(v));
   const frete = v.freteTexto || (v.cifFob==='CIF' ? 'CIF – Por conta do Vendedor' : 'FOB – Por conta do Comprador');
   const fun = v.funruralTexto || c.funruralTexto[v.funrural] || '';
   const banco = conta ? `Banco ${conta.banco||''} ; Ag ${conta.agencia||''} ; CC ${conta.conta||''}`+(conta.pix?` ; Pix: ${conta.pix}`:'')+(conta.titular?`\nTitular: ${conta.titular}`:'')+((conta.doc||vd.doc)?`\nCPF/CNPJ: ${conta.doc||vd.doc}`:'') : '';
@@ -2197,6 +2198,18 @@ function fecharNegocioLote(lid){
   toast('Venda '+new Intl.NumberFormat('pt-BR').format(S.vendas.get(id).numero)+' criada — complete os dados');
 }
 function abrirVenda(id){ const m=document.getElementById('main'); if(S.view==='faturamento' && !S.vendaAberta && m) S.fatScroll=m.scrollTop; S.view='faturamento'; S.vendaAberta=id; S.produtorAberto=null; location.hash='faturamento'; render(); document.getElementById('main').scrollTop=0; }
+/* saldo do lote sem contar este contrato (para somar a quantidade ao marcar lotes) */
+function saldoLoteSem(l,vid){ const outras=(l.fechamentos||[]).reduce((s,f)=>s+(Number(f.volume)||0),0) + [...S.vendas.values()].filter(v=>v.id!==vid && vendaNoLote(v,l.id) && v.status!=='Cancelada').reduce((s,v)=>s+volVendaNoLote(v,l),0);
+  return Math.max(0,(Number(l.volume)||0)-outras); }
+/* variedade(s) para o texto do produto: com mais de um lote, mostra o volume de cada variedade */
+function variedadeProduto(v){
+  const ids=lotesIdsVenda(v).filter(i=>S.lotes.has(i));
+  if(ids.length<2) return v.variedade||'';
+  const porVar=new Map(); ids.forEach(i=>{ const l=S.lotes.get(i); const k=l.variedade||'variedade não informada'; porVar.set(k,(porVar.get(k)||0)+volVendaNoLote(v,l)); });
+  const nf=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
+  const partes=[...porVar].map(([k,t])=>`${k} (${nf.format(Math.round(t*1000)/1000)} t)`);
+  return partes.length>1?partes.slice(0,-1).join(', ')+' e '+partes[partes.length-1]:partes[0];
+}
 function atualizarStatusLote(lid){ const l=S.lotes.get(lid); if(!l) return; const st=statusAuto(l,{}); if(st!==l.status) upd('lotes',lid,{status:st}); }
 
 /* ---------- Faturamento: ordenação em vários níveis ---------- */
@@ -2412,7 +2425,7 @@ function viewVenda(id){
     </div>${comp?`<div class="muted" style="font-size:12px;margin-top:8px">${esc(Object.values(dadosComprador(v)).filter(Boolean).join(' · '))}</div>`:''}</div>
     <div class="card"><h2>Produto e qualidade</h2><div class="grid">
       ${fv('Variedade(s) *',id,'variedade',v.variedade||'',{req:true,ph:'preenchida pelos lotes — ex.: Calibre e Sigma'})}
-      ${fv('Produto (texto do contrato) — pode editar',id,'produto',v.produto||C.produtoModelo.replace('{safra}',v.safra||C.safraAtual).replace('{variedade}',v.variedade||''),{type:'textarea',full:true})}
+      ${fv('Produto (texto do contrato) — pode editar',id,'produto',v.produto||C.produtoModelo.replace('{safra}',v.safra||C.safraAtual).replace('{variedade}',variedadeProduto(v)),{type:'textarea',full:true})}
       ${fv('Qualidade',id,'qualidade',v.qualidade||'',{type:'textarea',full:true})}
     </div></div>
     <div class="card"><h2>Quantidade e preço</h2>
@@ -3226,6 +3239,7 @@ document.addEventListener('click',e=>{
     const vars=[...new Set(ids.map(i=>(S.lotes.get(i)||{}).variedade).filter(Boolean))]; const pt={loteIds:ids, loteId:ids[0]||null};
     if(vars.length) pt.variedade=vars.length>1?vars.slice(0,-1).join(', ')+' e '+vars[vars.length-1]:vars[0];
     const l0=S.lotes.get(ids[0]); if(l0&&l0.safra&&!v.safra) pt.safra=String(l0.safra);
+    if(ids.length && !(Number(v.qtdEntregue)>0)){ const soma=ids.reduce((t,i)=>{ const l=S.lotes.get(i); return t+(l?saldoLoteSem(l,id):0); },0); if(soma>0) pt.qtdContratada=Math.round(soma*1000)/1000; }
     upd('vendas',id,pt); setTimeout(()=>[...new Set([...lotesIdsVenda(v),...ids])].forEach(atualizarStatusLote),100); render(); return; }
   if(a==='quitarLado'){ quitarLado(id,el.dataset.l); return; }
   if(a==='novaVenda'){ const nid=novaVenda({}); abrirVenda(nid); return; }
@@ -3478,7 +3492,7 @@ function assinar(col){
   },err=>{ console.error(col,err); S.erro=err; clearTimeout(timerLento); S.carregado[col]=true; toast('Problema ao carregar '+col+' ('+(err&&err.code)+')','erro'); render(); });
 }
 /* ===================== Backup completo, modo sem internet e Google Drive ===================== */
-const APP_VERSAO='2026-12-16c';
+const APP_VERSAO='2026-12-18a';
 const COLS_TODAS=['tarefas','produtores','lotes','conversas','vendas','compradores'];
 const DOCS_CFG=['config/geral','config/listas','config/backup'];
 const marcaMod = d => ({...d,_mod:Date.now()});
