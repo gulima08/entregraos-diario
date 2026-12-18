@@ -2140,7 +2140,7 @@ function camposFormalizacao(v,versao){
   const q=Number(v.qtdContratada)||0, p=Number(v.preco)||0;
   const nfq=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:3});
   const produto = v.produto || c.produtoModelo.replace('{safra}',v.safra||c.safraAtual).replace('{variedade}',variedadeProduto(v));
-  const frete = v.freteTexto || (v.cifFob==='CIF' ? 'CIF – Por conta do Vendedor' : 'FOB – Por conta do Comprador');
+  const frete = v.freteTexto || (v.cifFob==='CIF' ? 'CIF – Por conta do Vendedor' : v.cifFob==='FOB' ? 'FOB – Por conta do Comprador' : '');
   const fun = v.funruralTexto || c.funruralTexto[v.funrural] || '';
   const banco = conta ? `Banco ${conta.banco||''} ; Ag ${conta.agencia||''} ; CC ${conta.conta||''}`+(conta.pix?` ; Pix: ${conta.pix}`:'')+(conta.titular?`\nTitular: ${conta.titular}`:'')+((conta.doc||vd.doc)?`\nCPF/CNPJ: ${conta.doc||vd.doc}`:'') : '';
   let com='';
@@ -2150,10 +2150,10 @@ function camposFormalizacao(v,versao){
   return {numero:fmtNumContrato(v), data:pad(d.getDate())+'/'+pad(d.getMonth()+1)+'/'+d.getFullYear(),
     v_nome:vd.nome,v_endereco:vd.endereco,v_email:vd.email,v_cidade:vd.cidade,v_uf:vd.uf,v_cep:vd.cep,v_doc:vd.doc,v_ie:vd.ie||'—',
     c_nome:cd.nome,c_endereco:cd.endereco,c_cidade:cd.cidade,c_uf:cd.uf,c_cep:cd.cep,c_doc:cd.doc,c_ie:cd.ie||'—',
-    produto, qualidade:v.qualidade||c.qualidade,
+    produto, qualidade:v.qualidade||'',
     quantidade:v.quantidadeTexto || `${nfq.format(q)} ton (${extensoTon(q)}) a granel, aproximadamente.`,
     preco:v.precoTexto || `R$ ${nf2.format(p)} (${extensoReais(p)}) por tonelada, impostos inclusos`+(icmsEfetivo(v)!=null?` (${Number(v.precoBase)?`preço sem ICMS R$ ${nf2.format(Number(v.precoBase))}/t; `:''}ICMS destacado ${nfp.format(Number(v.icmsAliq))}%${Number(v.icmsReducao)?`, redução de base de cálculo de ${nfp.format(Number(v.icmsReducao))}%`:''}, ICMS efetivamente pago ${nfp.format(icmsEfetivo(v))}% = R$ ${nf2.format(p*icmsEfetivo(v)/100)}/t)`:''),
-    funrural:fun, entrega:v.entrega||c.entrega, frete, pagamento:semLinhaComissao(v.pagamento||''), banco, comissao:com, observacao:[loteObsContrato(v), semLinhaComissao(v.observacao!=null?v.observacao:c.observacao)].filter(Boolean).join('\n\n')};
+    funrural:fun, entrega:v.entrega||'', frete, pagamento:semLinhaComissao(v.pagamento||''), banco, comissao:com, observacao:[loteObsContrato(v), semLinhaComissao(v.observacao!=null?v.observacao:c.observacao)].filter(Boolean).join('\n\n')};
 }
 const temComComprador = v => (v.comCompTipo==='R$/t'||v.comCompTipo==='%') && Number(v.comCompValor)>0;
 const temComVendedor = v => v.comVendTipo==='R$/t' ? Number(v.comVendValor)>0 : v.comVendTipo!=='nenhuma' && Number(v.comVendPct)>0;
@@ -2180,9 +2180,9 @@ function novaVenda(base){
   const c=cfg(); const num=proximoContrato();
   const d={numero:num, safra:c.safraAtual, data:hoje(), status:stVenda()[0], recebido:'Não',
     produtorId:null, fazendaId:null, contaId:null, vendedorNome:'', compradorId:null, compradorNome:'', loteId:null,
-    variedade:'', qtdContratada:null, qtdEntregue:null, preco:null, cifFob:'FOB', frete:null, icms:null, funrural:'folha', funruralPct:null, desagio:null,
+    variedade:'', qtdContratada:null, qtdEntregue:null, preco:null, cifFob:'', frete:null, icms:null, funrural:'folha', funruralPct:null, desagio:null,
     comVendPct:c.comVendPct, comVendRS:null, comCompTipo:'R$/t', comCompValor:c.comCompRT, comCompRS:null,
-    qualidade:c.qualidade, entrega:c.entrega, pagamento:c.pagamento, observacao:c.observacao, produto:'', freteTexto:'', funruralTexto:'',
+    qualidade:'', entrega:'', pagamento:'', observacao:'', produto:'', freteTexto:'', funruralTexto:'',
     recebidoData:null, recebidoValor:null, referencia:'', contratoComprador:'', transportadora:'', notas:'', importado:false, rascunho:true, ...base};
   const id=criar('vendas',d);
   return id;
@@ -2532,8 +2532,8 @@ function viewComprador(id){
       ${pd.comCompTipo==='nenhuma'||pd.comCompTipo===''?'':fldPad('Comissão do comprador — valor',id,'comCompValor',pd.comCompValor!=null?pd.comCompValor:10,{type:'num'})}
       ${fldPad('CIF ou FOB',id,'cifFob',pd.cifFob||'',{sel:'<option value="">—</option>'+opts(['FOB','CIF'],pd.cifFob||'')})}
       ${fldPad('Entrega',id,'entrega',pd.entrega||'')}${fldPad('Pagamento',id,'pagamento',pd.pagamento||'')}
-      ${fldPad('Qualidade',id,'qualidade',pd.qualidade||'',{type:'textarea',full:true,ph:'Vazio = qualidade padrão das Configurações'})}
-      ${fldPad('Observação do contrato',id,'observacao',pd.observacao||'',{type:'textarea',full:true,ph:'Vazio = observação padrão das Configurações'})}
+      ${fldPad('Qualidade',id,'qualidade',pd.qualidade||'',{type:'textarea',full:true,ph:'Vazio = fica em branco no contrato'})}
+      ${fldPad('Observação do contrato',id,'observacao',pd.observacao||'',{type:'textarea',full:true,ph:'Vazio = fica em branco no contrato'})}
     </div></div>
     <div style="text-align:right;margin-bottom:30px"><button class="btn sm ghost danger" data-act="delComprador" data-id="${id}">Excluir comprador</button></div>
   </div>`;
@@ -2564,8 +2564,7 @@ function aplicarPadroesComprador(vid){
   const v=S.vendas.get(vid), c=S.compradores.get(v&&v.compradorId); if(!c) return;
   const pd=c.padrao||{}, C=cfg(), patch={};
   if(pd.comCompTipo!==undefined) patch.comCompTipo=pd.comCompTipo==='nenhuma'?'':pd.comCompTipo; if(pd.comCompValor!=null && pd.comCompTipo!=='nenhuma' && pd.comCompTipo!=='') patch.comCompValor=pd.comCompValor;
-  ['cifFob','entrega','pagamento'].forEach(k=>{ if(pd[k]) patch[k]=pd[k]; });
-  patch.qualidade=pd.qualidade||C.qualidade; patch.observacao=pd.observacao||C.observacao;
+  ['cifFob','entrega','pagamento','qualidade','observacao'].forEach(k=>{ patch[k]=pd[k]||''; });
   upd('vendas',vid,patch); toast('Padrões de '+c.nome+' aplicados'); render();
 }
 
@@ -3492,7 +3491,7 @@ function assinar(col){
   },err=>{ console.error(col,err); S.erro=err; clearTimeout(timerLento); S.carregado[col]=true; toast('Problema ao carregar '+col+' ('+(err&&err.code)+')','erro'); render(); });
 }
 /* ===================== Backup completo, modo sem internet e Google Drive ===================== */
-const APP_VERSAO='2026-12-18a';
+const APP_VERSAO='2026-12-18b';
 const COLS_TODAS=['tarefas','produtores','lotes','conversas','vendas','compradores'];
 const DOCS_CFG=['config/geral','config/listas','config/backup'];
 const marcaMod = d => ({...d,_mod:Date.now()});
