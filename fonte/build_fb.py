@@ -47,6 +47,25 @@ if('serviceWorker' in navigator){
 i = src.rindex('</body>')
 src = src[:i] + sw_reg + src[i+len('</body>'):]
 
+# 3b) Política de segurança (CSP): o app só roda os scripts dele (conferidos por "impressão digital")
+#     e só conversa com Google/Firebase. Bloqueia código injetado e envio de dados para outros servidores.
+import base64
+def _hash(code): return "'sha256-" + base64.b64encode(hashlib.sha256(code.encode('utf-8')).digest()).decode() + "'"
+hashes = sorted({_hash(m.group(1)) for m in re.finditer(r'<script>(.*?)</script>', src, re.S)})
+assert not re.search(r'\son(click|error|load|change|input|submit)="', src), 'há atalho inline (onclick=...) — a CSP bloquearia'
+G = 'https://accounts.google.com'
+csp = '; '.join([
+  "default-src 'self'",
+  "script-src 'self' " + ' '.join(hashes) + f" {G}/gsi/client https://apis.google.com",
+  f"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com {G}/gsi/style",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.google.com https://www.gstatic.com https://claude.ai",
+  f"connect-src 'self' https://*.googleapis.com {G} https://script.google.com https://script.googleusercontent.com https://www.google.com",
+  f"frame-src {G} https://entregraos-diario.firebaseapp.com https://*.firebaseapp.com",
+  "worker-src 'self'", "manifest-src 'self'", "object-src 'none'", "base-uri 'self'", "form-action 'self'"])
+src = src.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">', 1)
+assert 'Content-Security-Policy' in src
+
 if os.path.isdir(OUT):
     for n in os.listdir(OUT):
         if n == '.git': continue
@@ -57,11 +76,15 @@ for f in os.listdir(f'{SRC}/libs'): shutil.copy(f'{SRC}/libs/{f}', f'{OUT}/libs/
 for f in ['firebase-app-compat.js', 'firebase-auth-compat.js', 'firebase-firestore-compat.js']:
     shutil.copy(f'/tmp/fb/package/{f}', f'{OUT}/fb/{f}')
 
-# 4) ícones
-ic = Image.open('/mnt/user-data/uploads/ce0f91a3-EntreGraos_icone_celular.png').convert('RGB')
-for s in (192, 512): ic.resize((s, s), Image.LANCZOS).save(f'{OUT}/icons/icon-{s}.png')
-# versão "maskable" (com margem, para o Android recortar em círculo sem cortar o logo)
-m = Image.new('RGB', (512, 512), (255, 255, 255)); m.paste(ic.resize((400, 400), Image.LANCZOS), (56, 56)); m.save(f'{OUT}/icons/icon-maskable-512.png')
+# 4) ícones (gerados do logo; se o logo original não estiver aqui, reaproveita os já publicados)
+ICONE = '/mnt/user-data/uploads/ce0f91a3-EntreGraos_icone_celular.png'
+if os.path.exists(ICONE):
+    ic = Image.open(ICONE).convert('RGB')
+    for s in (192, 512): ic.resize((s, s), Image.LANCZOS).save(f'{OUT}/icons/icon-{s}.png')
+    # versão "maskable" (com margem, para o Android recortar em círculo sem cortar o logo)
+    m = Image.new('RGB', (512, 512), (255, 255, 255)); m.paste(ic.resize((400, 400), Image.LANCZOS), (56, 56)); m.save(f'{OUT}/icons/icon-maskable-512.png')
+else:
+    for f in os.listdir(f'{SRC}/icons'): shutil.copy(f'{SRC}/icons/{f}', f'{OUT}/icons/{f}')
 
 manifest = {
   "name": "EntreGrãos Diário", "short_name": "EntreGrãos", "description": "Pendências, produtores, lotes e faturamento da Corretora EntreGrãos",
